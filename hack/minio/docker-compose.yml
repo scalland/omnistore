@@ -1,0 +1,46 @@
+version: '3.8'
+
+services:
+  minio:
+    image: minio/minio:latest
+    container_name: omnistore-minio
+    restart: unless-stopped
+    ports:
+      - "9000:9000"   # API port
+      - "9001:9001"   # Console port
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+      MINIO_DOMAIN: localhost
+    volumes:
+      - minio_data:/data
+    command: server /data --console-address ":9001"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+
+  # MinIO client for setup
+  mc:
+    image: minio/mc:latest
+    container_name: omnistore-mc
+    depends_on:
+      - minio
+    entrypoint: >
+      /bin/sh -c "
+      sleep 10;
+      mc alias set local http://minio:9000 minioadmin minioadmin;
+      mc mb local/test-bucket --ignore-existing;
+      mc mb local/public-bucket --ignore-existing;
+      mc anonymous set public local/public-bucket;
+      mc admin user add local testuser testpass123;
+      mc admin policy set local readwrite user=testuser;
+      echo 'MinIO setup complete';
+      exit 0;
+      "
+
+volumes:
+  minio_data:
+    driver: local

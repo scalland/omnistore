@@ -1,0 +1,30 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(go run:*)",
+      "Bash(go build:*)",
+      "Bash(go test:*)",
+      "Bash(grep:*)",
+      "Bash(mkdir:*)",
+      "Bash(mv:*)",
+      "Bash(go get:*)",
+      "Bash(./objcli --help)",
+      "Bash(./objcli list:*)",
+      "Bash(./objcli put:*)",
+      "Bash(./objcli stat:*)",
+      "Bash(./objcli get:*)",
+      "Bash(./objcli delete:*)",
+      "Bash(sed:*)",
+      "Bash(cat:*)",
+      "Bash(chmod:*)",
+      "Bash(go fmt:*)",
+      "Bash(go vet:*)",
+      "Bash(find:*)",
+      "Bash(./basic)",
+      "Bash(docker-compose:*)",
+      "Bash(go doc:*)"
+    ],
+    "deny": [],
+    "ask": []
+  }
+}

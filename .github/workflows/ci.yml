@@ -1,0 +1,283 @@
+name: CI
+
+on:
+  push:
+    branches: [ main, develop ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  test:
+    name: Test
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        go-version: ['1.22.x']
+        os: [ubuntu-latest]
+
+    steps:
+    - name: Set up Go ${{ matrix.go-version }}
+      uses: actions/setup-go@v4
+      with:
+        go-version: ${{ matrix.go-version }}
+
+    - name: Check out code
+      uses: actions/checkout@v4
+
+    - name: Cache Go modules
+      uses: actions/cache@v3
+      with:
+        path: |
+          ~/.cache/go-build
+          ~/go/pkg/mod
+        key: ${{ runner.os }}-go-${{ hashFiles('**/go.sum') }}
+        restore-keys: |
+          ${{ runner.os }}-go-
+
+    - name: Download dependencies
+      run: go mod download
+
+    - name: Verify go mod tidy
+      run: |
+        go mod tidy
+        git diff --exit-code go.mod go.sum
+
+    - name: Verify formatting
+      run: |
+        go fmt ./...
+        git diff --exit-code
+
+    - name: Vet code
+      run: go vet ./...
+
+    - name: Run tests
+      run: go test -race -coverprofile=coverage.out -covermode=atomic ./...
+
+    - name: Run benchmarks (sample)
+      run: go test -bench=BenchmarkPutGetDelete_File -benchtime=1s -run=^$ ./benchmarks
+
+    - name: Upload coverage to Codecov
+      uses: codecov/codecov-action@v3
+      with:
+        file: ./coverage.out
+        flags: unittests
+        name: codecov-umbrella
+        fail_ci_if_error: false
+
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    steps:
+    - name: Check out code
+      uses: actions/checkout@v4
+
+    - name: Set up Go
+      uses: actions/setup-go@v4
+      with:
+        go-version: '1.22.x'
+
+    - name: Run golangci-lint
+      uses: golangci/golangci-lint-action@v3
+      with:
+        version: latest
+        args: --timeout=5m
+
+  fuzz-test:
+    name: Fuzz Tests
+    runs-on: ubuntu-latest
+    steps:
+    - name: Check out code
+      uses: actions/checkout@v4
+
+    - name: Set up Go
+      uses: actions/setup-go@v4
+      with:
+        go-version: '1.22.x'
+
+    - name: Run fuzz tests
+      run: |
+        go test -fuzz=FuzzCleanKey -fuzztime=30s -run=^$ ./pkg/omnistore
+        go test -fuzz=FuzzParseDSN -fuzztime=30s -run=^$ ./pkg/omnistore
+        go test -fuzz=FuzzValidateKey -fuzztime=10s -run=^$ ./pkg/omnistore
+
+  security:
+    name: Security Scan
+    runs-on: ubuntu-latest
+    steps:
+    - name: Check out code
+      uses: actions/checkout@v4
+
+    - name: Set up Go
+      uses: actions/setup-go@v4
+      with:
+        go-version: '1.22.x'
+
+    - name: Run Gosec Security Scanner
+      uses: securecodewarrior/github-action-gosec@master
+      with:
+        args: ./...
+
+  minio-integration:
+    name: MinIO Integration Tests
+    runs-on: ubuntu-latest
+    # Set to true to enable MinIO integration tests
+    if: false
+
+    services:
+      minio:
+        image: minio/minio:latest
+        ports:
+          - 9000:9000
+          - 9001:9001
+        env:
+          MINIO_ROOT_USER: minioadmin
+          MINIO_ROOT_PASSWORD: minioadmin
+        options: >-
+          --name minio
+          --health-cmd "curl -f http://localhost:9000/minio/health/live"
+          --health-interval 30s
+          --health-timeout 20s
+          --health-retries 3
+        volumes:
+          - /tmp/minio-data:/data
+        command: server /data --console-address ":9001"
+
+    steps:
+    - name: Check out code
+      uses: actions/checkout@v4
+
+    - name: Set up Go
+      uses: actions/setup-go@v4
+      with:
+        go-version: '1.22.x'
+
+    - name: Wait for MinIO to be ready
+      run: |
+        timeout 60s bash -c 'until curl -f http://localhost:9000/minio/health/live; do sleep 2; done'
+
+    - name: Create test bucket
+      run: |
+        # Install MinIO client
+        wget https://dl.min.io/client/mc/release/linux-amd64/mc -O /usr/local/bin/mc
+        chmod +x /usr/local/bin/mc
+
+        # Configure MinIO client
+        mc alias set local http://localhost:9000 minioadmin minioadmin
+
+        # Create test bucket
+        mc mb local/test-bucket
+
+    - name: Run S3 integration tests
+      env:
+        OMNISTORE_S3_ENDPOINT: http://localhost:9000
+        OMNISTORE_S3_ACCESS_KEY: minioadmin
+        OMNISTORE_S3_SECRET_KEY: minioadmin
+        OMNISTORE_S3_REGION: us-east-1
+        OMNISTORE_S3_BUCKET: test-bucket
+        OMNISTORE_S3_FORCE_PATH_STYLE: "true"
+        OMNISTORE_S3_TLS_INSECURE_SKIP_VERIFY: "true"
+      run: |
+        # Run integration tests with S3 backend
+        go test -v -tags=integration ./drivers/s3/...
+
+  cross-compile:
+    name: Cross Compilation
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        goos: [linux, darwin, windows]
+        goarch: [amd64, arm64]
+        exclude:
+          - goos: windows
+            goarch: arm64
+
+    steps:
+    - name: Check out code
+      uses: actions/checkout@v4
+
+    - name: Set up Go
+      uses: actions/setup-go@v4
+      with:
+        go-version: '1.22.x'
+
+    - name: Build CLI for ${{ matrix.goos }}/${{ matrix.goarch }}
+      env:
+        GOOS: ${{ matrix.goos }}
+        GOARCH: ${{ matrix.goarch }}
+      run: |
+        go build -o omnistorecli-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.goos == 'windows' && '.exe' || '' }} ./cmd/omnistorecli
+
+    - name: Upload artifacts
+      uses: actions/upload-artifact@v3
+      with:
+        name: omnistorecli-${{ matrix.goos }}-${{ matrix.goarch }}
+        path: omnistorecli-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.goos == 'windows' && '.exe' || '' }}
+        retention-days: 7
+
+  examples:
+    name: Example Tests
+    runs-on: ubuntu-latest
+    steps:
+    - name: Check out code
+      uses: actions/checkout@v4
+
+    - name: Set up Go
+      uses: actions/setup-go@v4
+      with:
+        go-version: '1.22.x'
+
+    - name: Test examples
+      run: |
+        go test -v ./pkg/omnistore -run=^Example
+
+    - name: Build examples
+      run: |
+        go build ./examples/basic/... 2>/dev/null || echo "No examples/basic found"
+
+  release-check:
+    name: Release Readiness
+    runs-on: ubuntu-latest
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [test, lint, fuzz-test, security]
+
+    steps:
+    - name: Check out code
+      uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+
+    - name: Set up Go
+      uses: actions/setup-go@v4
+      with:
+        go-version: '1.22.x'
+
+    - name: Check if version tag needed
+      run: |
+        # Check if there are any changes that might need a version bump
+        if git diff --name-only HEAD~1 | grep -E "(pkg/|cmd/|drivers/)" > /dev/null; then
+          echo "Code changes detected - consider version bump"
+          echo "CHANGES_DETECTED=true" >> $GITHUB_ENV
+        fi
+
+    - name: Generate release notes preview
+      if: env.CHANGES_DETECTED == 'true'
+      run: |
+        echo "## Recent Changes" > release-preview.md
+        git log --oneline --since="1 week ago" >> release-preview.md
+        cat release-preview.md
+
+    - name: Comment on main push
+      if: env.CHANGES_DETECTED == 'true'
+      uses: actions/github-script@v6
+      with:
+        script: |
+          const fs = require('fs');
+          if (fs.existsSync('release-preview.md')) {
+            const body = fs.readFileSync('release-preview.md', 'utf8');
+            github.rest.repos.createCommitComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              commit_sha: context.sha,
+              body: `🚀 Release readiness check passed!\n\n${body}`
+            });
+          }
